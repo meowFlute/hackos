@@ -21,5 +21,5 @@ where `HACKCC` and `HACKEMU` say.
 It is written for a clock of 10 MHz, hackgui's default.
 
 Limits: the line editor has no cursor movement; `cd`, `sh` and `clear` belong to the shell
-and cannot be in a pipe; there is no memory protection; ROM is about 89% full
+and cannot be in a pipe; there is no memory protection; ROM is about 79% full
 (`hack-size hackos.elf`).
