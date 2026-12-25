@@ -152,7 +152,7 @@ void sleep_ms(unsigned ms)
 	volatile int i;
 
 	while (ms) {
-		for (i = 0; i < 830; i++)	/* a little less than 1 ms at 10 MHz */
+		for (i = 0; i < 710; i++)	/* 1 ms at 10 MHz with hackcc -Os: 14 cycles each */
 			;
 		yield();
 		ms--;
