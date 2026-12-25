@@ -3,11 +3,73 @@
 
 struct node nodes[NNODE];
 static unsigned char next[NBLOCK];	/* NONE: last of its file; own number: free */
-static char blocks[NBLOCK][BLOCK];
+
+/* The contents. The first files are in their blocks from the start, as strings
+ * elsewhere would take their RAM twice; each needs a zero after it. These blocks are
+ * an array of their own, because the linker packs arrays only if they are full. */
+enum { NFIRST = 21 };
+static char rest[NBLOCK - NFIRST][BLOCK];
+static struct {
+	char readme[7 * BLOCK], demo[4 * BLOCK], sine[5 * BLOCK], guess[5 * BLOCK];
+} first = {
+	"Try:  ls /bin | wc\n"
+	"      cat readme | grep the | sort\n"
+	"      stars &   then  ps  and  kill\n"
+	"      sh demo.sh    basic sine.bas\n"
+	"      edit note     snake\n"
+	"      help | less   echo '2^20' | bc\n"
+	"Esc or Ctrl+C stops the program.\n",
+
+	"# a script\n"
+	"echo Primes with a 7:\n"
+	"primes 200 | grep 7 | wc -l\n"
+	"seq 5 > /tmp/n; seq 3 >> /tmp/n\n"
+	"sort /tmp/n | head -n 4\n",
+
+	"10 REM A CIRCLE, WITHOUT SIN OR COS\n"
+	"20 CLS\n"
+	"30 LET X=1000:LET Y=0\n"
+	"40 FOR I=1 TO 402\n"
+	"50 PLOT 256+X/10,128+Y/10\n"
+	"60 LET X=X-Y/64:LET Y=Y+X/64\n"
+	"70 NEXT I\n",
+
+	"10 LET N=RND(100)\n"
+	"20 INPUT \"YOUR GUESS\";G\n"
+	"30 IF G<N THEN PRINT \"MORE\":GOTO 20\n"
+	"40 IF G>N THEN PRINT \"LESS\":GOTO 20\n"
+	"50 PRINT \"YES!\"\n"
+};
+
+static char *block(int b)
+{
+	return b < NFIRST ? first.readme + b * BLOCK : rest[b - NFIRST];
+}
+
+int fs_end;
+
+int fs_type(int node)
+{
+	if (node >= NNODE)
+		return PROGRAM;
+	return node < 0 ? FREE : nodes[node].type;
+}
+
+const char *fs_name(int node)
+{
+	return node >= NNODE ? programs[node - NNODE].name : nodes[node].name;
+}
+
+int fs_in(int node, int dir)
+{
+	if (node >= NNODE)
+		return dir == BIN;
+	return nodes[node].type != FREE && nodes[node].parent == dir;
+}
 
 static void copy_name(char *to, const char *from)
 {
-	int i;
+	static int i;
 
 	for (i = 0; i < NAME - 1 && from[i] && from[i] != '/'; i++)
 		to[i] = from[i];
@@ -16,13 +78,12 @@ static void copy_name(char *to, const char *from)
 
 static int child(int dir, const char *name)
 {
-	char part[NAME];
-	struct node *n;
-	int i;
+	static char part[NAME];
+	static int i;
 
 	copy_name(part, name);
-	for (i = 1, n = &nodes[1]; i < NNODE; i++, n++)
-		if (n->type != FREE && n->parent == dir && same(n->name, part))
+	for (i = 1; i < fs_end; i++)
+		if (fs_in(i, dir) && same(fs_name(i), part))
 			return i;
 	return -1;
 }
@@ -30,8 +91,8 @@ static int child(int dir, const char *name)
 /* Walk to the last part of a path; that is left in *last. -1: no such directory */
 static int walk(const char *path, const char **last)
 {
-	int dir;
-	const char *end;
+	static int dir;
+	static const char *end;
 
 	dir = self ? self->cwd : 0;
 	if (*path == '/')
@@ -53,7 +114,7 @@ static int walk(const char *path, const char **last)
 			if (!*end)
 				return dir;
 			dir = child(dir, path);
-			if (dir < 0 || nodes[dir].type != DIR)
+			if (fs_type(dir) != DIR)
 				return -1;
 			path = end;
 		}
@@ -64,8 +125,8 @@ static int walk(const char *path, const char **last)
 
 int fs_find(const char *path)
 {
-	const char *last;
-	int dir;
+	static const char *last;
+	static int dir;
 
 	dir = walk(path, &last);
 	if (dir < 0 || !*last)
@@ -73,10 +134,25 @@ int fs_find(const char *path)
 	return child(dir, last);
 }
 
+static int make_node(int dir, int type)
+{
+	static int i;
+
+	for (i = 1; i < NNODE; i++)
+		if (nodes[i].type == FREE) {
+			nodes[i].type = type;
+			nodes[i].parent = dir;
+			nodes[i].size = 0;
+			nodes[i].first = NONE;
+			return i;
+		}
+	return -1;
+}
+
 int fs_make(const char *path, int type)
 {
-	const char *last;
-	int dir, i;
+	static const char *last;
+	static int dir, i;
 
 	dir = walk(path, &last);
 	if (dir < 0)
@@ -86,21 +162,22 @@ int fs_make(const char *path, int type)
 	i = child(dir, last);
 	if (i >= 0)
 		return i;
-	for (i = 1; i < NNODE; i++)
-		if (nodes[i].type == FREE) {
-			nodes[i].type = type;
-			nodes[i].parent = dir;
-			nodes[i].size = 0;
-			nodes[i].first = NONE;
-			copy_name(nodes[i].name, last);
-			return i;
-		}
-	return -1;
+	if (dir == BIN)
+		return -1;
+	i = make_node(dir, type);
+	if (i >= 0)
+		copy_name(nodes[i].name, last);
+	return i;
+}
+
+int fs_temporary(void)
+{
+	return make_node(NONE, FILE);
 }
 
 void fs_truncate(int node)
 {
-	int b, following;
+	static int b, following;
 
 	for (b = nodes[node].first; b != NONE; b = following) {
 		following = next[b];
@@ -112,11 +189,11 @@ void fs_truncate(int node)
 
 int fs_remove(int node)
 {
-	int i;
+	static int i;
 
+	if (node == ROOT || node == BIN || node >= NNODE)
+		return -1;
 	if (nodes[node].type == DIR) {
-		if (!node)
-			return -1;
 		for (i = 1; i < NNODE; i++)
 			if (nodes[i].type != FREE && nodes[i].parent == node)
 				return -1;
@@ -132,8 +209,8 @@ int fs_remove(int node)
 
 int fs_append(int node, int c)
 {
-	struct node *n;
-	int offset, b, last;
+	static struct node *n;
+	static int offset, b, last;
 
 	n = &nodes[node];
 	offset = n->size & (BLOCK - 1);
@@ -154,15 +231,15 @@ int fs_append(int node, int c)
 		for (b = n->first; next[b] != NONE; b = next[b])
 			;
 	}
-	blocks[b][offset] = c;
+	block(b)[offset] = c;
 	n->size++;
 	return 0;
 }
 
 int fs_getc(struct file *f)
 {
-	struct node *n;
-	int offset;
+	static struct node *n;
+	static int offset;
 
 	n = &nodes[f->node];
 	if (n->type != FILE || f->pos >= n->size)
@@ -171,7 +248,7 @@ int fs_getc(struct file *f)
 	if (offset == 0)
 		f->block = f->pos ? next[f->block] : n->first;
 	f->pos++;
-	return blocks[f->block][offset];
+	return block(f->block)[offset];
 }
 
 int fs_open(struct file *f, const char *path, int mode)
@@ -185,7 +262,7 @@ int fs_open(struct file *f, const char *path, int mode)
 		return 0;
 	}
 	node = mode == 'r' ? fs_find(path) : fs_make(path, FILE);
-	if (node < 0 || nodes[node].type != FILE)
+	if (fs_type(node) != FILE)
 		return -1;
 	if (mode == 'w')
 		fs_truncate(node);
@@ -195,8 +272,8 @@ int fs_open(struct file *f, const char *path, int mode)
 
 void fs_path(int node, char *path)
 {
-	int chain[8], n, i;
-	const char *s;
+	static int chain[8], n, i;
+	static const char *s;
 
 	for (n = 0; node && n < 8; node = nodes[node].parent)
 		chain[n++] = node;
@@ -219,58 +296,36 @@ int fs_free(void)
 	return count;
 }
 
-static void store(const char *path, const char *text)
+/* Name one of the first files; returns the block after it. */
+static int store(const char *path, int b, int end)
 {
-	int node;
+	struct node *n;
 
-	node = fs_make(path, FILE);
-	while (*text)
-		fs_append(node, *text++);
+	n = &nodes[fs_make(path, FILE)];
+	n->first = b;
+	n->size = strlen(block(b));
+	for (; b < end; b++)
+		next[b] = b + 1;
+	next[b - 1] = NONE;
+	return end;
 }
 
 void fs_init(void)
 {
 	int i;
-	int node;
 
+	for (fs_end = NNODE; programs[fs_end - NNODE].name; fs_end++)
+		;
 	for (i = 0; i < NBLOCK; i++)
 		next[i] = i;
-	nodes[0].type = DIR;
-	fs_make("/bin", DIR);
-	for (i = 0; programs[i].name; i++) {
-		node = fs_make("/bin/x", PROGRAM);
-		copy_name(nodes[node].name, programs[i].name);
-		nodes[node].first = i;
-	}
+	nodes[ROOT].type = DIR;
+	fs_make("/bin", DIR);		/* in the order of the enum in os.h */
 	fs_make("/dev", DIR);
 	fs_make("/dev/null", FILE);
 	fs_make("/tmp", DIR);
 	fs_make("/home", DIR);
-	store("/home/readme",
-	      "Try:  ls /bin | wc\n"
-	      "      cat readme | grep the | sort\n"
-	      "      stars &   then  ps  and  kill\n"
-	      "      sh demo.sh    basic sine.bas\n"
-	      "      edit note     snake\n"
-	      "Esc or Ctrl+C stops the program.\n");
-	store("/home/demo.sh",
-	      "# a script\n"
-	      "echo Primes with a 7:\n"
-	      "primes 200 | grep 7 | wc -l\n"
-	      "seq 5 > /tmp/n; seq 3 >> /tmp/n\n"
-	      "sort /tmp/n | head -n 4\n");
-	store("/home/sine.bas",
-	      "10 REM A CIRCLE, WITHOUT SIN OR COS\n"
-	      "20 CLS\n"
-	      "30 LET X=1000:LET Y=0\n"
-	      "40 FOR I=1 TO 402\n"
-	      "50 PLOT 256+X/10,128+Y/10\n"
-	      "60 LET X=X-Y/64:LET Y=Y+X/64\n"
-	      "70 NEXT I\n");
-	store("/home/guess.bas",
-	      "10 LET N=RND(100)\n"
-	      "20 INPUT \"YOUR GUESS\";G\n"
-	      "30 IF G<N THEN PRINT \"MORE\":GOTO 20\n"
-	      "40 IF G>N THEN PRINT \"LESS\":GOTO 20\n"
-	      "50 PRINT \"YES!\"\n");
+	i = store("/home/readme", 0, 7);
+	i = store("/home/demo.sh", i, i + 4);
+	i = store("/home/sine.bas", i, i + 5);
+	store("/home/guess.bas", i, i + 5);
 }

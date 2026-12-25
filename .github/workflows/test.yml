@@ -1,0 +1,42 @@
+# Build HackOS and run its tests after every push to main, with the latest releases of
+# hackcc and hackemu. Of hackemu it takes the source, as the tests compile hack.c.
+name: test
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      HACKCC: /usr/lib/hackcc
+      HACKEMU: ${{ github.workspace }}/tools/hackemu
+    steps:
+      - uses: actions/checkout@v7
+      - name: Get hackcc and hackemu
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p tools/hackemu
+          cd tools
+          gh release download -R meowFlute/hackcc -p '*_amd64.deb' -p SHA256SUMS
+          sha256sum --ignore-missing -c SHA256SUMS
+          sudo apt-get install -y ./hackcc_*_amd64.deb
+          gh release download -R meowFlute/hackemu --archive tar.gz -O hackemu.tar.gz
+          tar xzf hackemu.tar.gz -C hackemu --strip-components 1
+          for tool in hackcc hackemu; do
+            echo "$tool $(gh release view -R meowFlute/$tool --json tagName --jq .tagName)"
+          done | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Build
+        run: make
+      - name: Size
+        run: |
+          { echo '```'; hack-size hackos.elf; echo '```'; } | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Test
+        run: make test

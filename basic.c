@@ -53,7 +53,7 @@ static int upper(int c)
 
 static int word(const char *w)
 {
-	char *p;
+	static char *p;
 
 	spaces();
 	for (p = cp; *w; p++, w++)
@@ -91,7 +91,7 @@ static int in_brackets(void)
 /* An assignable place, or NULL and nothing read. */
 static int *place(void)
 {
-	int i, c;
+	static int i, c;
 
 	spaces();
 	if (*cp == '@') {			/* the words after the program */
@@ -204,8 +204,8 @@ static char *end_of_line(char *p)
 /* The first line with at least this number. */
 static char *find(int line)
 {
-	char *p, *before;
-	int n;
+	static char *p, *before;
+	static int n;
 
 	before = cp;
 	for (p = work; *p; p = end_of_line(p) + 1) {
@@ -220,8 +220,8 @@ static char *find(int line)
 
 static void go(int line)
 {
-	char *p;
-	int n;
+	static char *p;
+	static int n;
 
 	p = find(line);
 	cp = p;
@@ -234,8 +234,8 @@ static void go(int line)
 /* Put a line into the program, instead of the one with its number. */
 static void store(char *line)
 {
-	char *p, *end;
-	int n, size, old, i;
+	static char *p, *end;
+	static int n, size, old, i;
 
 	cp = line;
 	n = number();
@@ -265,7 +265,7 @@ static void store(char *line)
 
 static void print_items(void)
 {
-	int newline, n;
+	static int newline, n;
 
 	newline = 1;
 	for (;;) {
@@ -295,7 +295,7 @@ static void print_items(void)
 
 static void input(void)
 {
-	int *p;
+	static int *p;
 	char line[16], *before;
 
 	if (is('"')) {
@@ -321,8 +321,8 @@ static void input(void)
 
 static void next(void)
 {
-	int *p, i;
-	char *before;
+	static int *p, i;
+	static char *before;
 
 	before = cp;
 	p = place();
@@ -349,7 +349,7 @@ static void next(void)
 
 static int list(void)
 {
-	char *p;
+	static char *p;
 
 	for (p = work; *p; p++)
 		put(*p);
@@ -358,9 +358,9 @@ static int list(void)
 
 static void load(void)
 {
-	struct file f;
+	static struct file f;
 	char line[LINE], name[LINE];
-	int c, n;
+	static int c, n;
 
 	spaces();
 	for (n = 0; *cp > ' '; )
@@ -385,8 +385,8 @@ static void load(void)
 
 static void save(void)
 {
-	struct file f;
-	char *p;
+	static struct file f;
+	static char *p;
 
 	spaces();
 	if (!*cp || fs_open(&f, cp, 'w')) {
@@ -402,7 +402,7 @@ static void save(void)
 /* One statement. Returns 0 to stop the program. */
 static int statement(void)
 {
-	int *p, n, m, on;
+	static int *p, n, m, on;
 
 	if (word("PRINT")) {
 		print_items();
@@ -488,8 +488,8 @@ static int statement(void)
 
 static void run(void)
 {
-	char *p;
-	int steps;
+	static char *p;
+	static int steps;
 
 	memset(variables, 0, sizeof variables);
 	depth = jumped = 0;

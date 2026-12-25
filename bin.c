@@ -4,46 +4,41 @@
 int edit_main(int argc, char **argv);
 int basic_main(int argc, char **argv);
 int snake_main(int argc, char **argv);
+int bc_main(int argc, char **argv);
+int less_main(int argc, char **argv);
 
-/* The program's input: files in turn, or else what is piped in. Returns 0
- * after the last, and leaves status 1 for one that cannot be opened. */
-static int failed;
-static int next_input(char **argv, int *i)
+/* Does the first argument start with - and this letter? A missing one is "". */
+static int option(char **argv, int letter)
+{
+	return argv[1][0] == '-' && argv[1][1] == letter;
+}
+
+/* The program's input: files in turn, or else what is piped in. Returns 0 after the
+ * last, and leaves status 1 for one that cannot be opened. */
+static int next_input(char ***files, int *status)
 {
 	char *name;
 
-	if (*i == 0 && !argv[0]) {
-		*i = 1;
+	name = **files;
+	if (!*name) {
+		if (*status >= 0)
+			return 0;
+		*status = 0;
 		return 1;		/* keep the input it has */
 	}
-	if (*i && !argv[-(*i > 0) + *i])
-		return 0;
-	name = argv[*i];
-	if (!name)
-		return 0;
-	++*i;
+	++*files;
+	if (*status < 0)
+		*status = 0;
 	if (fs_open(&self->in, name, 'r') < 0) {
 		warn("cannot open %s\n", name);
 		self->in.kind = ON_NULL;
-		failed = 1;
+		*status = 1;
 	}
 	return 1;
 }
+#define FILES(from) char **files = argv + (from); int failed = -1
 
-/* Terminate the arguments, as main's argv has no NULL at the end. */
-static char **files(int argc, char **argv, int from, char **list)
-{
-	int n;
-
-	for (n = 0; from < argc && n < NARG; n++)
-		list[n] = argv[from++];
-	list[n] = (char *)0;
-	failed = 0;
-	return list;
-}
-#define FILES(from) char *list[NARG + 1]; int input = 0; files(argc, argv, from, list)
-
-static int get_line(char *line)
+int get_line(char *line)
 {
 	int c, n;
 
@@ -60,7 +55,7 @@ static int cat_main(int argc, char **argv)
 	int c;
 	FILES(1);
 
-	while (next_input(list, &input))
+	while (next_input(&files, &failed))
 		while ((c = get()) >= 0)
 			put(c);
 	return failed;
@@ -78,80 +73,83 @@ static int echo_main(int argc, char **argv)
 
 static int ls_main(int argc, char **argv)
 {
-	int dir, i, detailed, n;
-	struct node *p;
+	int dir, i, detailed, n, status;
 
-	detailed = argc > 1 && same(argv[1], "-l");
-	argc -= detailed;
+	detailed = option(argv, 'l');
 	argv += detailed;
-	dir = argc > 1 ? fs_find(argv[1]) : self->cwd;
-	if (dir < 0) {
-		warn("no %s\n", argv[1]);
-		return 1;
-	}
-	n = 0;
-	for (i = 1, p = nodes + 1; i < NNODE; i++, p++) {
-		if (p->type == FREE || (nodes[dir].type == DIR ? p->parent != dir : i != dir))
-			continue;
-		if (detailed)
-			print("%c %5u  %s\n", " -dx"[p->type], p->size, p->name);
-		else if (self->out.kind == ON_TTY)
-			print(++n % 5 ? "%-12s" : "%s\n", p->name);
-		else
-			print("%s\n", p->name);
-	}
+	n = status = 0;
+	do {
+		dir = *argv[1] ? fs_find(argv[1]) : self->cwd;
+		if (dir < 0) {
+			warn("no %s\n", argv[1]);
+			status = 1;
+		}
+		for (i = 1; i < fs_end; i++) {
+			if (fs_type(dir) == DIR ? !fs_in(i, dir) : i != dir)
+				continue;
+			if (detailed)
+				print("%c %5u  ", " -dx"[fs_type(i)], i < NNODE ? nodes[i].size : 0);
+			print(!detailed && self->out.kind == ON_TTY && ++n % 5 ? "%-12s" : "%s\n",
+			      fs_name(i));
+		}
+	} while (*argv[1] && *(++argv)[1]);
 	if (n % 5)
 		put('\n');
-	return 0;
+	return status;
 }
 
+/* cp and mv: a file to another, or several to a directory */
 static int copy_main(int argc, char **argv)
 {
-	int node, c, from;
-	char path[PATH_MAX];
+	int from, to, dir, c, last, here;
 
-	if (argc != 3 || (from = fs_find(argv[1])) < 0 || nodes[from].type != FILE) {
-		warn("FILE TO\n");
+	last = argc - 1;
+	here = self->cwd;
+	dir = last > 1 ? fs_find(argv[last]) : -1;
+	if (fs_type(dir) != DIR && argc != 3) {
+		warn("FILE TO, or FILE... DIR\n");
 		return 1;
 	}
-	node = fs_find(argv[2]);
-	if (node >= 0 && nodes[node].type == DIR) {
-		self->cwd = node;
-		memcpy(path, nodes[from].name, NAME);
-	} else {
-		memcpy(path, argv[2], strlen(argv[2]) + 1);
-	}
-	node = fs_find(path);
-	if (node == from)
-		return 0;
-	if (argv[0][0] == 'm' && node < 0) {	/* move: only the name changes */
-		node = fs_make(path, FILE);
-		if (node < 0) {
-			warn("cannot make %s\n", path);
+	for (argc = 1; argc < last; argc++) {
+		from = fs_find(argv[argc]);
+		if (fs_type(from) != FILE) {
+			warn("no file %s\n", argv[argc]);
 			return 1;
 		}
-		nodes[node].size = nodes[from].size;
-		nodes[node].first = nodes[from].first;
-		nodes[from].type = FREE;
-		return 0;
+		if (fs_type(dir) == DIR) {
+			self->cwd = dir;
+			to = fs_make(fs_name(from), FILE);
+			self->cwd = here;
+		} else {
+			to = fs_make(argv[last], FILE);
+		}
+		if (to == from || to == DEV_NULL)
+			continue;
+		if (fs_type(to) != FILE) {
+			warn("cannot make %s\n", argv[last]);
+			return 1;
+		}
+		fs_truncate(to);
+		if (argv[0][0] == 'm') {	/* only the name changes */
+			nodes[to].size = nodes[from].size;
+			nodes[to].first = nodes[from].first;
+			nodes[from].type = FREE;
+			continue;
+		}
+		self->in.node = from;
+		self->in.kind = ON_FILE;
+		self->in.pos = 0;
+		self->out.node = to;
+		self->out.kind = ON_FILE;
+		while ((c = get()) >= 0)
+			put(c);
 	}
-	self->in.node = from;
-	self->in.kind = ON_FILE;
-	self->in.pos = 0;
-	if (fs_open(&self->out, path, 'w') < 0) {
-		warn("cannot make %s\n", path);
-		return 1;
-	}
-	while ((c = get()) >= 0)
-		put(c);
-	if (argv[0][0] == 'm')
-		fs_remove(from);
 	return 0;
 }
 
 static int rm_main(int argc, char **argv)
 {
-	int i, node, status;
+	static int i, node, status;
 
 	for (i = 1, status = 0; i < argc; i++) {
 		node = fs_find(argv[i]);
@@ -165,7 +163,7 @@ static int rm_main(int argc, char **argv)
 
 static int make_main(int argc, char **argv)
 {
-	int i, status, type;
+	static int i, status, type;
 
 	type = argv[0][0] == 'm' ? DIR : FILE;
 	for (i = 1, status = 0; i < argc; i++)
@@ -185,9 +183,9 @@ static int pwd_main(int argc, char **argv)
 	return 0;
 }
 
-static int contains(const char *line, const char *part)
+int contains(const char *line, const char *part)
 {
-	const char *a, *b;
+	static const char *a, *b;
 
 	for (; ; line++) {
 		for (a = line, b = part; *b && *a == *b; a++, b++)
@@ -203,15 +201,16 @@ static int grep_main(int argc, char **argv)
 {
 	char line[LINE];
 	int found, not;
-	FILES(argc > 1 && same(argv[1], "-v") ? 3 : 2);
+	FILES(2);
 
-	not = argc > 1 && same(argv[1], "-v");
+	not = option(argv, 'v');
+	files += not;
 	if (argc < 2 + not) {
 		warn("[-v] TEXT [FILE...]\n");
 		return 2;
 	}
 	found = 0;
-	while (next_input(list, &input))
+	while (next_input(&files, &failed))
 		while (get_line(line))
 			if (contains(line, argv[1 + not]) != not) {
 				print("%s\n", line);
@@ -223,11 +222,12 @@ static int grep_main(int argc, char **argv)
 static int wc_main(int argc, char **argv)
 {
 	int lines, words, chars, c, in_word, only;
-	FILES(argc > 1 && argv[1][0] == '-' ? 2 : 1);
+	FILES(1);
 
-	only = argc > 1 && same(argv[1], "-l");
+	only = option(argv, 'l');
+	files += only;
 	lines = words = chars = 0;
-	while (next_input(list, &input)) {
+	while (next_input(&files, &failed)) {
 		in_word = 0;
 		while ((c = get()) >= 0) {
 			chars++;
@@ -249,12 +249,15 @@ static int wc_main(int argc, char **argv)
 
 static int head_main(int argc, char **argv)
 {
-	int n, c, option;
-	FILES(argc > 2 && same(argv[1], "-n") ? 3 : 1);
+	int n, c;
+	FILES(1);
 
-	option = argc > 2 && same(argv[1], "-n");
-	n = option ? atoi_(argv[2]) : 10;
-	while (n > 0 && next_input(list, &input))
+	n = 10;
+	if (option(argv, 'n')) {
+		n = atoi_(argv[2]);
+		files += 2;
+	}
+	while (n > 0 && next_input(&files, &failed))
 		while (n > 0 && (c = get()) >= 0) {
 			put(c);
 			n -= c == '\n';
@@ -265,8 +268,9 @@ static int head_main(int argc, char **argv)
 static int sort_main(int argc, char **argv)
 {
 	enum { LINES = 100 };
-	char *line[LINES], *to, *t;
-	int n, i, k, c, less;
+	char *line[LINES];
+	static char *to, *t;		/* static: only one has work[] */
+	static int n, i, k, c, less;
 	FILES(1);
 
 	if (work_claim())
@@ -274,7 +278,7 @@ static int sort_main(int argc, char **argv)
 	to = work;
 	n = 0;
 	line[0] = to;
-	while (next_input(list, &input))
+	while (next_input(&files, &failed))
 		while ((c = get()) >= 0) {
 			if (to == work + WORK - 1 || n == LINES - 1) {
 				warn("too much to sort\n");
@@ -307,7 +311,7 @@ static int ps_main(int argc, char **argv)
 	for (p = procs; p < procs + NPROC; p++)
 		if (p->state != UNUSED)
 			print("%3d  %6d  %5u  %s%s\n", p->pid, p->parent, p->turns,
-			      p->argv[0], p->state == DONE ? " (done)" : p->foreground || p == procs ? "" : " &");
+			      p->argv[0], p->state == DONE ? " (done)" : p->foreground == FOREGROUND || p == procs ? "" : " &");
 	return 0;
 }
 
@@ -392,7 +396,30 @@ static int peek_main(int argc, char **argv)
 /* a * b / 4096, for numbers from -8 to 8 with 12 binary places */
 static int multiply(int a, int b)
 {
-	return (int)(((long)a * b) >> 12);
+	static unsigned x, y, z;
+	static int minus;
+
+	minus = 0;
+	if (a < 0) {
+		a = -a;
+		minus = 1;
+	}
+	if (b < 0) {
+		b = -b;
+		minus = !minus;
+	}
+	x = (unsigned)a >> 8;
+	y = (unsigned)b >> 8;
+	a &= 255;
+	b &= 255;
+	z = a * b;
+	if (minus)			/* round down also below zero */
+		z += 255;
+	z = (z >> 8) + x * b + y * a;
+	if (minus)
+		z += 15;
+	z = (z >> 4) + x * y * 16;
+	return minus ? -(int)z : (int)z;
 }
 
 static int mandel_main(int argc, char **argv)
@@ -400,7 +427,7 @@ static int mandel_main(int argc, char **argv)
 	static const unsigned char order[4][4] = {
 		{0, 8, 2, 10}, {12, 4, 14, 6}, {3, 11, 1, 9}, {15, 7, 13, 5}
 	};
-	int x, y, i, a, b, ca, cb, aa, bb, k, m;
+	static int x, y, i, a, b, ca, cb, aa, bb, k, m;
 
 	hack_screen_clear();
 	for (y = 0; y < 32; y++)
@@ -446,46 +473,326 @@ static int stars_main(int argc, char **argv)
 	}
 }
 
-static int help_main(int argc, char **argv)
+static int true_main(int argc, char **argv)
 {
-	struct program *p;
-
-	for (p = programs; p->name; p++)
-		if (argc < 2 || same(p->name, argv[1]))
-			print("%-9s%s\n", p->name, p->help);
-	if (argc < 2)
-		print("%-9s%s\n%-9s%s\n%-9s%s\n", "cd", "[DIR]", "sh", "SCRIPT", "clear",
-		      "|  <  >  >>  &  ;  $?  Tab  Up: as you know them");
 	return 0;
 }
 
+static int false_main(int argc, char **argv)
+{
+	return 1;
+}
+
+static int test_main(int argc, char **argv)
+{
+	int not, yes, c, a, b;
+	const char *s;
+
+	argc--;
+	argv++;
+	not = argc > 1 && argv[0][0] == '!';
+	argc -= not;
+	argv += not;
+	yes = argc && argv[0][0];
+	if (argc == 2 && yes) {
+		c = argv[0][1];
+		s = argv[1];
+		if (c == 'n') {
+			yes = *s != 0;
+		} else if (c == 'z') {
+			yes = !*s;
+		} else {
+			b = *s ? fs_type(fs_find(s)) : FREE;
+			yes = c == 'd' ? b == DIR : c == 'f' ? b & FILE : b;
+		}
+	} else if (argc == 3) {
+		s = argv[1];
+		a = atoi_(argv[0]);
+		b = atoi_(argv[2]);
+		c = a == b ? 'e' : a < b ? 'l' : 'g';
+		if (s[0] != '-')
+			yes = same(argv[0], argv[2]) != (s[0] == '!');
+		else if (s[1] == 'n')
+			yes = c != 'e';
+		else		/* -eq -lt -le -gt -ge */
+			yes = c == s[1] || (c == 'e' && s[2] == 'e');
+	} else if (argc > 1) {
+		warn("bad test\n");
+		return 2;
+	}
+	return !yes != not;
+}
+
+static int tee_main(int argc, char **argv)
+{
+	struct file f;
+	int c, append;
+
+	append = option(argv, 'a');
+	if (fs_open(&f, argv[argc - 1], append ? 'a' : 'w') < 0) {
+		warn("cannot write\n");
+		return 1;
+	}
+	while ((c = get()) >= 0) {
+		if (f.kind == ON_FILE && fs_append(f.node, c) < 0) {
+			warn("the disk is full\n");
+			return 1;
+		}
+		put(c);
+	}
+	return 0;
+}
+
+/* The characters of a set like a-z\n, one by one. */
+struct set {
+	const char *s;
+	int at, end;
+};
+
+static int set_character(struct set *set)
+{
+	static int c;
+
+	c = *set->s++;
+	if (c == '\\' && *set->s) {
+		c = *set->s++;
+		if (c == 'n')
+			c = '\n';
+		else if (c == 't')
+			c = '\t';
+	}
+	return c & 127;
+}
+
+static int set_next(struct set *set)
+{
+	if (set->at < set->end)
+		return ++set->at;
+	if (!*set->s)
+		return -1;
+	set->at = set->end = set_character(set);
+	if (set->s[0] == '-' && set->s[1]) {
+		set->s++;
+		set->end = set_character(set);
+	}
+	return set->at;
+}
+
+static int tr_main(int argc, char **argv)
+{
+	enum { SQUEEZE = 256 };
+	int map[128];			/* the new character; -1: delete */
+	static struct set from, to;	/* used up before it waits */
+	static int new, squeeze, delete;
+	int c, last;
+
+	delete = option(argv, 'd');
+	squeeze = option(argv, 's');
+	if (delete | squeeze) {
+		argc--;
+		argv++;
+	}
+	if (argc != 3 - delete && argc != 3 - squeeze) {
+		warn("[-s] SET1 SET2, -d SET or -s SET\n");
+		return 2;
+	}
+	from.at = from.end = to.at = to.end = 0;
+	from.s = argv[1];
+	to.s = argv[argc - 1];
+	for (c = 0; c < 128; c++)
+		map[c] = c;
+	last = -1;
+	while ((c = set_next(&from)) >= 0) {
+		new = set_next(&to);
+		if (new >= 0)
+			last = new;	/* the last one stands for all that follow */
+		map[c] = delete ? -1 : last;
+	}
+	last = -1;
+	to.at = to.end = 0;
+	to.s = argv[argc - 1];
+	/* the mark is on the character that may not repeat, not on what becomes it */
+	while (squeeze && (c = set_next(&to)) >= 0)
+		map[c] |= SQUEEZE;
+	while ((c = get()) >= 0) {
+		if (c < 128) {
+			c = map[c];
+			if (c < 0)
+				continue;
+			c &= ~SQUEEZE;
+			if (c == last && map[c] & SQUEEZE)
+				continue;
+		}
+		put(c);
+		last = c;
+	}
+	return 0;
+}
+
+static int find_main(int argc, char **argv)
+{
+	int chain[NNODE];		/* the nodes from this one up to the first */
+	const char *start, *pattern;
+	int i, k, n, c, top, type;
+
+	start = ".";
+	if (argv[1][0] && argv[1][0] != '-') {
+		start = argv[1];
+		argc--;
+		argv++;
+	}
+	pattern = "*";
+	type = 0;
+	for (; argc > 2; argc -= 2, argv += 2)
+		if (argv[1][1] == 'n')
+			pattern = argv[2];
+		else
+			type = argv[2][0];
+	top = fs_find(start);
+	if (argc > 1 || top < 0) {
+		warn("DIR [-name PATTERN] [-type f|d]\n");
+		return 1;
+	}
+	for (i = 0; i < fs_end; i++) {
+		n = 0;
+		for (k = i; k != top && k; k = k < NNODE ? nodes[k].parent : BIN)
+			chain[n++] = k;
+		c = fs_type(i);
+		if (k != top || c == FREE || !match(pattern, fs_name(i)))
+			continue;
+		if (type && (type == 'd') != (c == DIR))
+			continue;
+		puts_(start);
+		for (k = start[strlen(start) - 1]; n--; k = 0) {
+			if (k != '/')
+				put('/');
+			puts_(fs_name(chain[n]));
+		}
+		put('\n');
+	}
+	return 0;
+}
+
+/* The words are added to its own arguments, in the same place. */
+static int xargs_main(int argc, char **argv)
+{
+	static struct file in, out;	/* used up before it waits */
+	struct proc *p;
+	char *start, *to, *room;
+	int most, count, c, status;
+
+	most = NARG;
+	if (option(argv, 'n')) {
+		most = atoi_(argv[2]);
+		argc -= 2;
+		argv += 2;
+	}
+	c = program_find(argv[1]);
+	if (c < 0) {
+		warn("[-n N] PROGRAM [ARGUMENT...]\n");
+		return 127;
+	}
+	argc--;
+	argv++;
+	self->main = programs[c].main;	/* only a place to keep it */
+	room = argv[argc - 1] + strlen(argv[argc - 1]) + 1;
+	start = to = room;
+	count = argc;
+	status = 0;
+	do {
+		c = get();
+		if (c > ' ') {
+			if (to >= self->text + ARGS - 1) {
+				warn("too long\n");
+				return 1;
+			}
+			*to++ = c;
+			continue;
+		}
+		if (to > start) {
+			*to++ = 0;
+			argv[count++] = start;
+			start = to;
+		}
+		/* run it if this is the end, or if another path may not fit */
+		if (count > argc && (c < 0 || argv + count == self->argv + NARG || count - argc >= most ||
+				     to > self->text + ARGS - PATH_MAX)) {
+			in.kind = ON_NULL;
+			out = self->out;
+			if (out.kind == ON_PIPE)
+				pipes[out.node].writers++;
+			p = spawn(self->main, count, argv, &in, &out,
+				  self->foreground == FOREGROUND ? FOREGROUND : WAITED);
+			if (!p) {
+				file_close(&out, 1);
+				warn("too many processes\n");
+				return 126;
+			}
+			if (wait_for(p))
+				status = 123;
+			count = argc;
+			start = to = room;
+		}
+	} while (c >= 0);
+	return status;
+}
+
+static int help_main(int argc, char **argv)
+{
+	struct program *p;
+	int wide;
+
+	wide = 0;
+	for (p = programs; p->name; p++)
+		if (argc < 2 || same(p->name, argv[1])) {
+			wide = !wide && argc < 2 && self->out.kind == ON_TTY;
+			print(wide ? "%-7s%-25s" : "%-7s%s\n", p->name, p->name + strlen(p->name) + 1);
+		}
+	if (wide)
+		put('\n');
+	if (argc < 2)
+		print("cd [DIR]   sh SCRIPT   clear\n"
+		      "|  <  >  >>  &  ;  &&  ||  *  ?  $?  Tab  Up: as you know them\n");
+	return 0;
+}
+
+/* Sorted by name; the help is in the same string, after a zero. Help of up to 24 characters fits in its column. */
 struct program programs[] = {
-	{"basic", basic_main, "[FILE] an interpreter"},
-	{"cat", cat_main, "[FILE...]"},
-	{"cp", copy_main, "FILE TO"},
-	{"echo", echo_main, "TEXT..."},
-	{"edit", edit_main, "FILE full screen editor"},
-	{"free", free_main, "memory in use"},
-	{"grep", grep_main, "[-v] TEXT [FILE...]"},
-	{"head", head_main, "[-n N] [FILE...]"},
-	{"help", help_main, "[NAME]"},
-	{"kill", kill_main, "PID"},
-	{"ls", ls_main, "[-l] [DIR]"},
-	{"mandel", mandel_main, "the Mandelbrot set"},
-	{"mkdir", make_main, "DIR..."},
-	{"mv", copy_main, "FILE TO"},
-	{"peek", peek_main, "ADDRESS [NEW] a word of RAM"},
-	{"primes", primes_main, "[LIMIT]"},
-	{"ps", ps_main, "processes"},
-	{"pwd", pwd_main, "where am I"},
-	{"rm", rm_main, "FILE or empty DIR..."},
-	{"seq", seq_main, "[FROM] TO"},
-	{"sleep", sleep_main, "SECONDS at 10 MHz"},
-	{"snake", snake_main, "a game: arrows or controller"},
-	{"sort", sort_main, "[FILE...]"},
-	{"stars", stars_main, "falling stars; try: stars &"},
-	{"touch", make_main, "FILE..."},
-	{"uname", uname_main, "about the system"},
-	{"wc", wc_main, "[-l] [FILE...]"},
-	{0, 0, 0}
+	{"basic\0[FILE] an interpreter", basic_main},
+	{"bc\0+ - * / % ^ ( ) a=1", bc_main},
+	{"cat\0[FILE...]", cat_main},
+	{"cp\0FILE... TO", copy_main},
+	{"echo\0TEXT...", echo_main},
+	{"edit\0FILE", edit_main},
+	{"false\0fails", false_main},
+	{"find\0[DIR] -name X -type f|d", find_main},
+	{"free\0memory in use", free_main},
+	{"grep\0[-v] TEXT [FILE...]", grep_main},
+	{"head\0[-n N] [FILE...]", head_main},
+	{"help\0[NAME]", help_main},
+	{"kill\0PID", kill_main},
+	{"less\0[FILE] page by page", less_main},
+	{"ls\0[-l] [NAME...]", ls_main},
+	{"mandel\0the Mandelbrot set", mandel_main},
+	{"mkdir\0DIR...", make_main},
+	{"mv\0FILE... TO", copy_main},
+	{"peek\0ADDRESS [NEW] in RAM", peek_main},
+	{"primes\0[LIMIT]", primes_main},
+	{"ps\0processes", ps_main},
+	{"pwd\0where am I", pwd_main},
+	{"rm\0FILE or empty DIR...", rm_main},
+	{"seq\0[FROM] TO", seq_main},
+	{"sleep\0SECONDS at 10 MHz", sleep_main},
+	{"snake\0a game", snake_main},
+	{"sort\0[FILE...]", sort_main},
+	{"stars\0try: stars &", stars_main},
+	{"tee\0[-a] FILE", tee_main},
+	{"test\0[!] -f X, A = B, A -lt B", test_main},
+	{"touch\0FILE...", make_main},
+	{"tr\0[-d|-s] SET1 [SET2]", tr_main},
+	{"true\0succeeds", true_main},
+	{"uname\0about the system", uname_main},
+	{"wc\0[-l] [FILE...]", wc_main},
+	{"xargs\0[-n N] PROGRAM [ARG...]", xargs_main},
+	{0, 0}
 };

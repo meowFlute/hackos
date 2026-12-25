@@ -32,8 +32,8 @@ int atoi_(const char *s)
 
 void plot(int x, int y, int on)
 {
-	volatile unsigned *word;
-	unsigned bit;
+	static volatile unsigned *word;
+	static unsigned bit;
 
 	if (x < 0 || y < 0 || x > 511 || y > 255)
 		return;
@@ -45,11 +45,11 @@ void plot(int x, int y, int on)
 /* ---- keyboard */
 
 /* Look at the keyboard; Esc and Ctrl+C stop what runs in the foreground. */
-static void look(void)
+void look(void)
 {
-	int key;
-	struct proc *p;
-	int stopped;
+	static int key;
+	static struct proc *p;
+	static int stopped;
 
 	key = hack_getkey();
 	if (key < 0)			/* the controller */
@@ -68,7 +68,7 @@ static void look(void)
 	if (key == KEY_INTR || key == KEY_ESC) {
 		stopped = 0;
 		for (p = procs + 1; p < procs + NPROC; p++)
-			if (p->state == RUNNING && p->foreground)
+			if (p->state == RUNNING && p->foreground == FOREGROUND)
 				stopped = p->killed = 1;
 		if (stopped)
 			return;
@@ -104,9 +104,9 @@ static int newest;
 
 static int complete(char *line, int length, int size)
 {
-	int from, dir, i, found, slash, n;
+	static int from, dir, i, found, slash, n;
 	char name[LINE];
-	const char *s;
+	static const char *s;
 
 	for (from = length; from && line[from - 1] != ' '; from--)
 		;
@@ -122,10 +122,10 @@ static int complete(char *line, int length, int size)
 	}
 	n = length - slash;
 	found = -1;
-	for (i = 1; i < NNODE; i++) {
-		if (nodes[i].type == FREE || nodes[i].parent != dir)
+	for (i = 1; i < fs_end; i++) {
+		if (!fs_in(i, dir))
 			continue;
-		for (from = 0; from < n && nodes[i].name[from] == line[slash + from]; from++)
+		for (from = 0; from < n && fs_name(i)[from] == line[slash + from]; from++)
 			;
 		if (from < n)
 			continue;
@@ -135,11 +135,11 @@ static int complete(char *line, int length, int size)
 	}
 	if (found < 0)
 		return length;
-	for (s = nodes[found].name + n; *s && length < size - 2; s++) {
+	for (s = fs_name(found) + n; *s && length < size - 2; s++) {
 		hack_putc(*s);
 		line[length++] = *s;
 	}
-	i = nodes[found].type == DIR ? '/' : ' ';
+	i = fs_type(found) == DIR ? '/' : ' ';
 	hack_putc(i);
 	line[length++] = i;
 	return length;
@@ -279,11 +279,10 @@ void puts_(const char *s)
 
 void vprint(void (*to)(int c), const char *fmt, va_list ap)
 {
-	char buffer[14], pad;
+	char buffer[8];
 	const char *s;
 	unsigned n;
 	int width, left, length, c;
-	unsigned base;
 
 	for (; (c = *fmt) != 0; fmt++) {
 		if (c != '%') {
@@ -292,19 +291,17 @@ void vprint(void (*to)(int c), const char *fmt, va_list ap)
 		}
 		left = *++fmt == '-';
 		fmt += left;
-		pad = *fmt == '0' ? '0' : ' ';
 		for (width = 0; *fmt >= '0' && *fmt <= '9'; fmt++)
 			width = width * 10 + *fmt - '0';
-		base = 10;
-		buffer[13] = 0;
-		s = buffer + 13;
+		buffer[7] = 0;
+		s = buffer + 7;
 		c = 0;
 		switch (*fmt) {
 		case 's':
 			s = va_arg(ap, const char *);
 			break;
 		case 'c':
-			buffer[12] = va_arg(ap, int);
+			buffer[6] = va_arg(ap, int);
 			s--;
 			break;
 		case 'd':
@@ -317,9 +314,6 @@ void vprint(void (*to)(int c), const char *fmt, va_list ap)
 			n = c;
 			c = 1;
 			break;
-		case 'x':
-			base = 16;
-			/* fall through */
 		case 'u':
 			n = va_arg(ap, unsigned);
 			c = 1;
@@ -331,16 +325,16 @@ void vprint(void (*to)(int c), const char *fmt, va_list ap)
 		if (c) {
 			char *digit;
 
-			digit = buffer + 13;
+			digit = buffer + 7;
 			do {
-				*--digit = "0123456789abcdef"[n % base];
-				n /= base;
+				*--digit = '0' + n % 10;
+				n /= 10;
 			} while (n);
 			s = digit;
 		}
 		length = strlen(s);
 		while (!left && length < width--)
-			to(pad);
+			to(' ');
 		if (!left)
 			width = 0;
 		width -= length;

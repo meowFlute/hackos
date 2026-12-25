@@ -1,8 +1,10 @@
-/* edit.c -- a full screen editor. The text is one string in work[]. */
+/* edit.c -- a full screen editor. The text is one string in work[].
+ * Long lines continue on the next rows of the screen; only the first row of a
+ * line has its number. The last column is for the cursor after a full row. */
 #include "os.h"
 
-enum { ROWS = 31, COLUMNS = 64 };
-static int length, at, top;		/* top: first character on the screen */
+enum { ROWS = 31, COLUMNS = 64, MARGIN = 4, WIDTH = COLUMNS - 1 - MARGIN };
+static int length, at, top;		/* top: first character on the screen, starts a row */
 
 static int line_start(int i)
 {
@@ -18,11 +20,40 @@ static int line_end(int i)
 	return i;
 }
 
-/* Clear the rest of the row. */
-static void blank(void)
+/* The start of the row after the one that starts at i; length + 1 after the last. */
+static int next_row(int i)
 {
-	int column, n, y;
-	volatile unsigned *word;
+	static int end;
+
+	end = line_end(i);
+	return end > i + WIDTH ? i + WIDTH : end + 1;
+}
+
+/* The start of the row that shows i. */
+static int row_start(int i)
+{
+	static int start, next;
+
+	for (start = line_start(i); (next = next_row(start)) <= i; start = next)
+		;
+	return start;
+}
+
+/* How many rows the line has after the one that shows i. */
+static int rows_after(int i)
+{
+	static int n, end;
+
+	end = line_end(i);
+	for (n = 0, i = row_start(i); (i = next_row(i)) <= end; n++)
+		;
+	return n;
+}
+
+void clear_row(void)
+{
+	static int column, n, y;
+	static volatile unsigned *word;
 
 	column = hack_column();
 	if (column & 1) {
@@ -41,38 +72,31 @@ static void blank(void)
  * the screen. */
 static int draw(int from, int to)
 {
-	int i, row, column, seen;
+	static int i, row, next, seen, line, first;
 
 	seen = 0;
-	i = top;
-	for (row = 0; row < ROWS; row++) {
-		if (row > to)
-			from = ROWS;
-		if (row >= from)
-			hack_cursor(0, row);
-		for (column = 0; ; i++, column++) {
-			if (i == at)
+	line = 1;
+	for (i = 0; i < top; i++)
+		line += work[i] == '\n';
+	for (row = 0; row < ROWS; row++, i = next) {
+		next = i;
+		if (i <= length) {
+			next = next_row(i);
+			if (at >= i && at < next)
 				seen = row + 1;
-			if (i >= length || work[i] == '\n')
-				break;
-			if (row >= from && column < COLUMNS - 1)
+		}
+		first = i <= length && (!i || work[i - 1] == '\n');
+		if (row >= from && row <= to) {
+			hack_cursor(0, row);
+			if (first)
+				print("%3d", line);
+			while (i <= length && hack_column() < MARGIN)
+				hack_putc(' ');
+			for (; i < next && i < length && work[i] != '\n'; i++)
 				hack_putc(work[i] < ' ' ? ' ' : work[i]);
+			clear_row();
 		}
-		if (row >= from)
-			blank();
-		if (i < length)
-			i++;
-		else if (at == length && !seen)
-			seen = row + 1;
-		if (i > length)
-			i = length;
-		if (i == length && (!length || work[length - 1] != '\n') && row < ROWS - 1) {
-			for (row++; row < ROWS; row++)
-				if (row >= from && row <= to) {
-					hack_cursor(0, row);
-					blank();
-				}
-		}
+		line += next && next <= length && work[next - 1] == '\n';
 	}
 	return seen;
 }
@@ -85,9 +109,9 @@ static void status(const char *name, const char *message)
 
 int edit_main(int argc, char **argv)
 {
-	struct file f;
-	int c, i, row, column, key, changed, redraw, to;
-	const char *name;
+	static struct file f;	/* static: shorter code, and only one can run */
+	static int c, i, row, column, key, changed, redraw, to, rows, last;
+	static const char *name;
 
 	if (argc < 2) {
 		warn("FILE\n");
@@ -107,25 +131,31 @@ int edit_main(int argc, char **argv)
 	to = ROWS;
 	column = 0;
 	for (;;) {
+		if (redraw >= 0) {		/* a change may move the start of the top row */
+			i = row_start(at < top ? at : top);
+			if (i != top) {
+				top = i;
+				redraw = 0;
+				to = ROWS;
+			}
+		}
 		row = draw(redraw < 0 ? ROWS : redraw, to);
-		while (!row) {			/* scroll half a screen */
-			if (at < top)
-				for (i = 0; i < ROWS / 2 && top; i++)
-					top = line_start(top - 1);
-			else
-				for (i = 0; i < ROWS / 2; i++)
-					top = line_end(top) + 1;
+		if (!row) {			/* scroll: the cursor to the middle */
+			top = row_start(at);
+			for (i = 0; i < ROWS / 2 && top; i++)
+				top = row_start(top - 1);
 			row = draw(0, ROWS);
 		}
-		i = at - line_start(at);
-		hack_cursor(i < COLUMNS ? i : COLUMNS - 1, row - 1);
+		i = row_start(at);
+		hack_cursor(MARGIN + at - i, row - 1);
 		hack_invert();
 		key = key_wait();
 		hack_invert();
 		redraw = -1;
 		to = ROWS;
-		i = line_start(at);
-		if (key != KEY_UP && key != KEY_DOWN)
+		rows = rows_after(line_start(at));
+		last = row - 1 + rows_after(at);	/* the last row of this line */
+		if (key != KEY_UP && key != KEY_DOWN && key != KEY_PGUP && key != KEY_PGDN)
 			column = -1;
 		else if (column < 0)
 			column = at - i;
@@ -137,30 +167,21 @@ int edit_main(int argc, char **argv)
 			at += at < length;
 			continue;
 		case KEY_HOME:
-			at = i;
+			at = line_start(at);
 			continue;
 		case KEY_END:
 			at = line_end(at);
 			continue;
 		case KEY_UP:
-			if (i)
-				i = line_start(i - 1);
+		case KEY_PGUP:
+			for (c = key == KEY_UP ? 1 : ROWS / 2; c-- && i; )
+				i = row_start(i - 1);
 			break;
 		case KEY_DOWN:
-			c = line_end(at);
-			if (c < length)
-				i = c + 1;
-			break;
-		case KEY_PGUP:
-			for (c = 0; c < ROWS / 2 && i; c++)
-				i = line_start(i - 1);
-			at = i;
-			continue;
 		case KEY_PGDN:
-			for (c = 0; c < ROWS / 2 && line_end(i) < length; c++)
-				i = line_end(i) + 1;
-			at = i;
-			continue;
+			for (c = key == KEY_DOWN ? 1 : ROWS / 2; c-- && next_row(i) <= length; )
+				i = next_row(i);
+			break;
 		case 142:			/* F2 */
 			if (fs_open(&f, name, 'w') < 0) {
 				status(name, "CANNOT SAVE");
@@ -183,6 +204,7 @@ int edit_main(int argc, char **argv)
 			if (!at)
 				continue;
 			at--;
+			row -= row > 1;		/* it may be in the row above */
 			/* fall through */
 		case KEY_DEL:
 			if (at == length)
@@ -191,11 +213,9 @@ int edit_main(int argc, char **argv)
 			length--;
 			memcpy(work + at, work + at + 1, length - at);
 			changed = 1;
-			redraw = c == '\n' ? 0 : row - 1;
-			if (redraw)
-				to = redraw;
-			if (at < top)
-				top = line_start(at);
+			redraw = row - 1;
+			if (c != '\n' && rows_after(line_start(at)) == rows)
+				to = last;
 			continue;
 		default:
 			if (key == KEY_ENTER)
@@ -209,12 +229,12 @@ int edit_main(int argc, char **argv)
 			work[at++] = key;
 			changed = 1;
 			redraw = row - 1;
-			if (key != '\n')
-				to = redraw;
+			if (key != '\n' && rows_after(line_start(at)) == rows)
+				to = last;
 			continue;
 		}
 		/* up and down keep the column */
-		c = line_end(i);
+		c = next_row(i) - 1;
 		at = c - i < column ? c : i + column;
 	}
 }

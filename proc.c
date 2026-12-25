@@ -63,7 +63,7 @@ struct proc *spawn(int (*main)(int, char **), int argc, char **argv,
 	for (p = procs + 1; p->state != UNUSED; )
 		if (++p == procs + NPROC)
 			return (struct proc *)0;
-	room = LINE;
+	room = ARGS - 1;
 	to = p->text;
 	for (i = 0; i < argc; i++) {
 		p->argv[i] = to;
@@ -72,12 +72,16 @@ struct proc *spawn(int (*main)(int, char **), int argc, char **argv,
 		*to++ = 0;
 		room--;
 	}
+	*to = 0;
+	for (; i <= NARG; i++)
+		p->argv[i] = to;
 	p->argc = argc;
 	p->main = main;
 	p->pid = ++last_pid;
 	p->parent = self->pid;
 	p->foreground = foreground;
 	p->killed = 0;
+	p->temporary = 0;
 	p->status = 0;
 	p->turns = 0;
 	p->cwd = self->cwd;
@@ -104,7 +108,7 @@ void file_close(struct file *f, int writing)
 void leave(int status)
 {
 	static struct hack_context nobody;	/* saved, but never used */
-	struct proc *p;
+	static struct proc *p;
 
 	if (self == procs) {		/* the shell stays */
 		self->killed = 0;
@@ -114,9 +118,17 @@ void leave(int status)
 	file_close(&self->out, 1);
 	if (work_owner == self->pid)
 		work_owner = 0;
+	if (self->temporary > 0)
+		fs_remove(self->temporary);
+	for (p = procs; p < procs + NPROC; p++)
+		if (p->parent == self->pid) {	/* nobody will wait for it now */
+			p->foreground = BACKGROUND;
+			if (p->state == DONE)
+				p->state = UNUSED;
+		}
 	self->status = status;
 	self->killed = 0;
-	/* somebody waits for a process in the foreground */
+	/* somebody waits for it, or not */
 	self->state = self->foreground ? DONE : UNUSED;
 	p = self;
 	while (p->state != RUNNING)
@@ -136,7 +148,7 @@ int wait_for(struct proc *p)
 
 int pipe_open(void)
 {
-	int i;
+	static int i;
 
 	for (i = 0; i < NPIPE; i++)
 		if (!pipes[i].readers && !pipes[i].writers) {
@@ -154,6 +166,8 @@ void sleep_ms(unsigned ms)
 	while (ms) {
 		for (i = 0; i < 710; i++)	/* 1 ms at 10 MHz with hackcc -Os: 14 cycles each */
 			;
+		if (!(ms & 15))
+			look();
 		yield();
 		ms--;
 	}

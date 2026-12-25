@@ -14,8 +14,8 @@ static const unsigned apple[16] = {
 
 static void draw(int cell, const unsigned *picture)
 {
-	volatile unsigned *word;
-	int i;
+	static volatile unsigned *word;
+	static int i;
 
 	word = HACK_SCREEN + 512 + (cell & ~31) * 16 + (cell & 31);
 	for (i = 0; i < 16; i++) {
@@ -27,9 +27,9 @@ static void draw(int cell, const unsigned *picture)
 int snake_main(int argc, char **argv)
 {
 	int cells[LONGEST];		/* a ring: head is the newest */
-	char taken[COLUMNS * ROWS / 16];
-	int head, length, cell, x, y, dx, dy, food, i, k, score, delay, done, turned;
-	unsigned pad;
+	static char taken[COLUMNS * ROWS / 16];
+	static int head, length, cell, x, y, dx, dy, food, i, k, score, delay, done, turned;
+	static unsigned pad;
 
 again:
 	hack_screen_clear();
