@@ -6,9 +6,12 @@ Needs the compiler [hackcc](https://github.com/meowFlute/hackcc) and the emulato
 [hackemu](https://github.com/meowFlute/hackemu), in `../hackcc` and `../hackemu` or
 where `HACKCC` and `HACKEMU` say.
 
-    make            # hackos.elf and hackos.hex
+    make            # hackos.elf, hackos.hex, hackos.hack and hackos.asm
     make run        # in hackgui
     make test       # types on the keyboard and reads the screen
+
+`hackos.hack` and `hackos.asm` can be loaded in the CPU emulator of the
+[nand2tetris web IDE](https://nand2tetris.github.io/web-ide/).
 
 * **Shell:** `|`, `<`, `>`, `>>`, `&`, `;`, `$?`, quotes, history (up), completion (Tab),
   scripts (`sh file`). Esc, Ctrl+C or Select on a controller stops a program.

@@ -1,3 +1,5 @@
 *.elf
 *.hex
+*.hack
+*.asm
 __pycache__/

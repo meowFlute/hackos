@@ -9,7 +9,7 @@ Needs [hackcc](https://github.com/meowFlute/hackcc) and
 where `HACKCC` and `HACKEMU` say. All of them are submodules of nand2tetris_verilog.
 
 ```sh
-make                                    # hackos.elf, hackos.hex; compiled with -Os
+make                                    # hackos.elf, .hex, and .hack and .asm for the web IDE; compiled with -Os
 make run                                # in hackgui
 make test                               # some seconds; needs gcc and python3
 python3 tests/screen.py hackos.elf 'ls\n' 'ps | wc\n'      # type lines, print the screen
